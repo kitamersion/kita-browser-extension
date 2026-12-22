@@ -70,13 +70,14 @@ const RecentlyDeleted: React.FC = () => {
         }
 
         // The pre-sync can add rows to this deletion, so restore what the server holds now. The group
-        // is re-found by one of its rows rather than by id, since new rows can shift its start time.
+        // is re-found by one of its rows rather than by id, since new rows can shift its start time. The
+        // newest row is used: the pre-sync purges anything past retention, oldest first.
         const { tombstones, error: fetchError } = await fetchTombstones();
         if (fetchError) {
           showToast({ title: "Restore failed", status: "error", description: fetchError });
           return;
         }
-        const anchorId = group.tombstones[0]?.row.id;
+        const anchorId = group.tombstones[group.tombstones.length - 1]?.row.id;
         const freshGroup = groupTombstones(tombstones).find((candidate) =>
           candidate.tombstones.some((tombstone: Tombstone) => tombstone.row.id === anchorId)
         );
@@ -172,7 +173,7 @@ const RecentlyDeleted: React.FC = () => {
                     </Text>
                   )}
                   <Text fontSize="xs" color="text.tertiary">
-                    Gone for good in {daysLeft} day{daysLeft === 1 ? "" : "s"}
+                    Permanently deleted in {daysLeft} day{daysLeft === 1 ? "" : "s"}
                   </Text>
                 </VStack>
                 <Button

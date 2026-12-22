@@ -55,7 +55,7 @@ describe("RecentlyDeleted", () => {
     expect(group).toHaveTextContent("Frieren Ep 12");
     expect(group).toHaveTextContent("Dandadan Ep 3");
     expect(group).toHaveTextContent("+817 more");
-    expect(group).toHaveTextContent("Gone for good in 30 days");
+    expect(group).toHaveTextContent("Permanently deleted in 30 days");
   });
 
   test("shows an empty state when nothing has been deleted", async () => {
@@ -132,5 +132,31 @@ describe("RecentlyDeleted", () => {
       )
     );
     expect(syncNow).not.toHaveBeenCalled();
+  });
+});
+
+describe("RecentlyDeleted — partially purged group", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.useFakeTimers().setSystemTime(NOW);
+  });
+
+  afterEach(() => jest.useRealTimers());
+
+  test("still restores what's left when the group's oldest rows were purged by the pre-sync", async () => {
+    mockContext();
+    const oldest = { table: "videos" as const, row: { id: "purged", updated_at: NOW - 10, deleted_at: NOW - 10 } };
+    const newest = { table: "videos" as const, row: { id: "kept", updated_at: NOW, deleted_at: NOW } };
+    const listed: DeletionGroup = { ...bigGroup, tombstones: [oldest, newest] };
+    const survivor: DeletionGroup = { ...bigGroup, tombstones: [newest] };
+    (fetchTombstones as jest.Mock).mockResolvedValue({ tombstones: [newest] });
+    (groupTombstones as jest.Mock).mockReturnValueOnce([listed]).mockReturnValue([survivor]);
+    (runSync as jest.Mock).mockResolvedValue({ status: "ok" });
+    (restoreDeletionGroup as jest.Mock).mockResolvedValue({ restored: 1, skipped: 0 });
+    render(<RecentlyDeleted />);
+
+    fireEvent.click(await screen.findByTestId("recently-deleted-restore"));
+
+    await waitFor(() => expect(restoreDeletionGroup).toHaveBeenCalledWith(survivor, [newest]));
   });
 });

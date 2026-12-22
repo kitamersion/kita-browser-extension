@@ -113,6 +113,8 @@ describe("fetchTombstones", () => {
     expect(error).toBeUndefined();
     for (const builder of [videos, tags, autoTags, videoTags]) {
       expect(builder.not).toHaveBeenCalledWith("deleted_at", "is", null);
+      // deleted_at ties by the hundred in a bulk delete, so paging needs a unique tiebreaker.
+      expect(builder.order.mock.calls.map(([column]) => column)).toEqual(["deleted_at", "id"]);
     }
     expect(tombstones).toEqual(
       expect.arrayContaining([
@@ -145,20 +147,42 @@ describe("fetchTombstones", () => {
 
 describe("restoreDeletionGroup", () => {
   const NOW = 5_000_000;
-  let upsertOrder: string[];
+  let writeOrder: string[];
 
-  // Builder for restore: live-key reads go select -> is -> order -> range; writes go through upsert.
-  const restoreTableMock = (table: string, { live = [], upsertError }: { live?: Record<string, unknown>[]; upsertError?: string } = {}) => {
+  // Builder for restore: live-key reads go select -> is -> order -> range; writes go update -> eq/in.
+  // Each write is recorded as { id, ...patch } so tests can assert exactly what was sent per row.
+  const restoreTableMock = (table: string, { live = [], writeError }: { live?: Record<string, unknown>[]; writeError?: string } = {}) => {
     let pageIndex = 0;
-    const builder: { select: jest.Mock; is: jest.Mock; order: jest.Mock; range: jest.Mock; upsert: jest.Mock } = {
+    const writes: Record<string, unknown>[] = [];
+    const result = () => {
+      if (writeOrder[writeOrder.length - 1] !== table) writeOrder.push(table);
+      return Promise.resolve({ error: writeError ? { message: writeError } : null });
+    };
+    const builder: {
+      select: jest.Mock;
+      is: jest.Mock;
+      order: jest.Mock;
+      range: jest.Mock;
+      update: jest.Mock;
+      upsert: jest.Mock;
+      writes: Record<string, unknown>[];
+    } = {
       select: jest.fn(() => builder),
       is: jest.fn(() => builder),
       order: jest.fn(() => builder),
       range: jest.fn().mockImplementation(() => Promise.resolve({ data: pageIndex++ === 0 ? live : [], error: null })),
-      upsert: jest.fn().mockImplementation(() => {
-        upsertOrder.push(table);
-        return Promise.resolve({ error: upsertError ? { message: upsertError } : null });
-      }),
+      update: jest.fn((patch: Record<string, unknown>) => ({
+        eq: jest.fn((_column: string, id: string) => {
+          writes.push({ id, ...patch });
+          return result();
+        }),
+        in: jest.fn((_column: string, ids: string[]) => {
+          ids.forEach((id) => writes.push({ id, ...patch }));
+          return result();
+        }),
+      })),
+      upsert: jest.fn(),
+      writes,
     };
     return builder;
   };
@@ -174,14 +198,14 @@ describe("restoreDeletionGroup", () => {
     return tables;
   };
 
-  const upserted = (builder: ReturnType<typeof restoreTableMock>) => builder.upsert.mock.calls.flatMap(([rows]) => rows);
+  const written = (builder: ReturnType<typeof restoreTableMock>) => builder.writes;
 
   const video = (id: string, deletedAt: number, title = `Title ${id}`, origin = "https://crunchyroll.com") =>
     tombstone("videos", id, deletedAt, { video_title: title, origin, unique_code: null, user_id: "u1" });
 
   beforeEach(() => {
     jest.clearAllMocks();
-    upsertOrder = [];
+    writeOrder = [];
     jest.spyOn(Date, "now").mockReturnValue(NOW);
   });
 
@@ -200,14 +224,20 @@ describe("restoreDeletionGroup", () => {
     const result = await restoreDeletionGroup(group, all);
 
     expect(result).toEqual({ restored: 4, skipped: 0 });
-    expect(upsertOrder).toEqual(["tags", "videos", "video_tags"]);
-    const allUpserted = [...upserted(tables.tags), ...upserted(tables.videos), ...upserted(tables.video_tags)];
-    expect(allUpserted.every((row) => row.deleted_at === null && row.updated_at === NOW)).toBe(true);
-    expect(upserted(tables.videos).map((row) => row.unique_code)).toEqual(
+    expect(writeOrder).toEqual(["tags", "videos", "video_tags"]);
+    const allWritten = [...written(tables.tags), ...written(tables.videos), ...written(tables.video_tags)];
+    expect(allWritten.every((row) => row.deleted_at === null && row.updated_at === NOW)).toBe(true);
+    expect(written(tables.videos).map((row) => row.unique_code)).toEqual(
       expect.arrayContaining([generateUniqueCode("Ep 1", "https://crunchyroll.com"), generateUniqueCode("Ep 2", "https://crunchyroll.com")])
     );
-    expect(upserted(tables.videos)[0].user_id).toBe("u1");
-    expect(upserted(tables.tags)[0].code).toBe("MY_TAG");
+    expect(written(tables.videos)[0]).toEqual({
+      id: expect.any(String),
+      deleted_at: null,
+      updated_at: NOW,
+      unique_code: expect.any(String),
+    });
+    expect(tables.videos.upsert).not.toHaveBeenCalled();
+    expect(written(tables.tags)[0].code).toBe("MY_TAG");
   });
 
   test("skips a video whose regenerated unique_code already belongs to a live row", async () => {
@@ -218,7 +248,7 @@ describe("restoreDeletionGroup", () => {
     const result = await restoreDeletionGroup(groupTombstones(all)[0], all);
 
     expect(result).toEqual({ restored: 1, skipped: 1 });
-    expect(upserted(tables.videos).map((row) => row.id)).toEqual(["v2"]);
+    expect(written(tables.videos).map((row) => row.id)).toEqual(["v2"]);
   });
 
   test("restores only the newest of two tombstones that regenerate the same key", async () => {
@@ -231,7 +261,7 @@ describe("restoreDeletionGroup", () => {
     const result = await restoreDeletionGroup(groupTombstones(all)[0], all);
 
     expect(result).toEqual({ restored: 1, skipped: 1 });
-    expect(upserted(tables.videos).map((row) => row.id)).toEqual(["new"]);
+    expect(written(tables.videos).map((row) => row.id)).toEqual(["new"]);
   });
 
   test("skips an auto-tag rule whose origin already has a live rule", async () => {
@@ -241,7 +271,7 @@ describe("restoreDeletionGroup", () => {
     const result = await restoreDeletionGroup(groupTombstones(all)[0], all);
 
     expect(result).toEqual({ restored: 0, skipped: 1 });
-    expect(tables.auto_tags.upsert).not.toHaveBeenCalled();
+    expect(tables.auto_tags.writes).toHaveLength(0);
   });
 
   test("skips links whose tag stays deleted outside the group or whose video was skipped", async () => {
@@ -260,17 +290,44 @@ describe("restoreDeletionGroup", () => {
 
     const result = await restoreDeletionGroup(group, all);
 
-    expect(upserted(tables.video_tags).map((row) => row.id)).toEqual(["vt-ok"]);
+    expect(written(tables.video_tags).map((row) => row.id)).toEqual(["vt-ok"]);
     expect(result).toEqual({ restored: 2, skipped: 3 });
   });
 
-  test("stops and returns the error when an upsert fails, without restoring links", async () => {
-    const tables = restoreClient({ videos: restoreTableMock("videos", { upsertError: "quota exceeded" }) });
+  test("stops and returns the error when a write fails, without restoring links", async () => {
+    const tables = restoreClient({ videos: restoreTableMock("videos", { writeError: "quota exceeded" }) });
     const all = [video("v1", 1_000), tombstone("video_tags", "vt1", 1_001, { video_id: "v1", tag_id: "t1" })];
 
     const result = await restoreDeletionGroup(groupTombstones(all)[0], all);
 
     expect(result.error).toBe("quota exceeded");
-    expect(tables.video_tags.upsert).not.toHaveBeenCalled();
+    expect(tables.video_tags.writes).toHaveLength(0);
+  });
+});
+
+describe("restoreDeletionGroup — duplicate rows", () => {
+  test("restores a link fetched twice only once", async () => {
+    const writes: string[][] = [];
+    const builder: Record<string, jest.Mock> = {
+      select: jest.fn(() => builder),
+      is: jest.fn(() => builder),
+      order: jest.fn(() => builder),
+      range: jest.fn().mockResolvedValue({ data: [], error: null }),
+      update: jest.fn(() => ({
+        in: jest.fn((_column: string, ids: string[]) => {
+          writes.push(ids);
+          return Promise.resolve({ error: null });
+        }),
+        eq: jest.fn().mockResolvedValue({ error: null }),
+      })),
+    };
+    (getSupabaseClient as jest.Mock).mockReturnValue({ from: () => builder });
+    const link = tombstone("video_tags", "vt1", 1_000, { video_id: "v1", tag_id: "t1" });
+    const all = [link, { ...link }];
+
+    const result = await restoreDeletionGroup(groupTombstones(all)[0], all);
+
+    expect(writes.flat()).toEqual(["vt1"]);
+    expect(result).toEqual({ restored: 1, skipped: 0 });
   });
 });

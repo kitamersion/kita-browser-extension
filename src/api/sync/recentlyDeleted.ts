@@ -4,7 +4,7 @@ import { generateUniqueCode } from "@/utils";
 
 export type TombstoneTable = "videos" | "tags" | "auto_tags" | "video_tags";
 
-// row is the full remote row (select "*"), so a restore can upsert it back without a second read.
+// row is the full remote row (select "*"), so the list can show titles and counts without a second read.
 export type Tombstone = { table: TombstoneTable; row: SyncRow };
 
 export type DeletionGroup = {
@@ -38,6 +38,9 @@ const fetchTableTombstones = async (table: TombstoneTable): Promise<{ rows: Sync
       .select("*")
       .not("deleted_at", "is", null)
       .order("deleted_at", { ascending: true })
+      // deleted_at ties by the hundred within a bulk delete; without a unique tiebreaker, offset paging
+      // can return a row on two pages or skip it entirely.
+      .order("id", { ascending: true })
       .range(from, from + PAGE_SIZE - 1);
 
     if (error) return { rows: [], error: error.message };
@@ -97,8 +100,6 @@ export type RestoreResult = { restored: number; skipped: number; error?: string 
 // code. A tombstoned tag's code was cleared on delete, so this is the only way to get one back.
 export const tagCodeFromName = (name: string): string => name.toUpperCase().replace(/ /g, "_");
 
-const UPSERT_CHUNK_SIZE = 500;
-
 // Natural keys a restored row has to get back (cleared on tombstone) and must not collide with a live
 // row on: the remote partial unique indexes (0009) reject a second live videos.unique_code/tags.code,
 // and a duplicate auto_tags.origin would collide on the local unique index on the next pull.
@@ -130,19 +131,39 @@ const fetchLiveKeys = async (table: TombstoneTable, column: string): Promise<{ k
   }
 };
 
-const upsertInChunks = async (table: TombstoneTable, rows: SyncRow[]): Promise<string | undefined> => {
-  for (let i = 0; i < rows.length; i += UPSERT_CHUNK_SIZE) {
+// PostgREST builds `.in()` into the URL, so ids go in chunks that keep it well under length limits.
+const ID_CHUNK_SIZE = 100;
+
+// Per-row updates are independent requests; a small batch keeps a large restore quick without
+// flooding the connection.
+const ROW_UPDATE_CONCURRENCY = 20;
+
+const updateIdsInChunks = async (table: TombstoneTable, ids: string[], patch: Record<string, unknown>): Promise<string | undefined> => {
+  for (let i = 0; i < ids.length; i += ID_CHUNK_SIZE) {
     const { error } = await getSupabaseClient()
       .from(table)
-      .upsert(rows.slice(i, i + UPSERT_CHUNK_SIZE));
+      .update(patch)
+      .in("id", ids.slice(i, i + ID_CHUNK_SIZE));
     if (error) return error.message;
   }
   return undefined;
 };
 
-// Upserts full rows rather than patching deleted_at: a partial upsert would fail NOT NULL checks on
-// the insert path, and each video needs its own regenerated unique_code anyway. Parents go before
-// video_tags so a restored link never points at a row that is still tombstoned.
+const updateRowsIndividually = async (table: TombstoneTable, patches: { id: string; patch: Record<string, unknown> }[]) => {
+  for (let i = 0; i < patches.length; i += ROW_UPDATE_CONCURRENCY) {
+    const results = await Promise.all(
+      patches.slice(i, i + ROW_UPDATE_CONCURRENCY).map(({ id, patch }) => getSupabaseClient().from(table).update(patch).eq("id", id))
+    );
+    const failed = results.find(({ error }) => error);
+    if (failed?.error) return failed.error.message;
+  }
+  return undefined;
+};
+
+// A plain UPDATE, never an upsert: every row being restored already exists as a tombstone, and an
+// INSERT ... ON CONFLICT fires the BEFORE INSERT quota trigger (0003/0007) first, charging each row's
+// full size against the user's quota even though only a few bytes actually change. Parents go
+// before video_tags so a restored link never points at a row that is still tombstoned.
 export const restoreDeletionGroup = async (group: DeletionGroup, allTombstones: Tombstone[]): Promise<RestoreResult> => {
   const now = Date.now();
   const restoredIds = new Set<string>();
@@ -158,39 +179,41 @@ export const restoreDeletionGroup = async (group: DeletionGroup, allTombstones: 
     if (keysError) return { restored, skipped, error: keysError };
 
     // Newest first, so when two tombstones regenerate the same key the most recently edited one wins.
+    // The same row fetched twice shares its own key, so this also drops repeats from paging.
     const newestFirst = [...candidates].sort((a, b) => b.row.updated_at - a.row.updated_at);
-    const rows: SyncRow[] = [];
+    const patches: { id: string; patch: Record<string, unknown> }[] = [];
     for (const { row } of newestFirst) {
       const key = derive(row);
       if (takenKeys.has(key)) {
-        skipped++;
+        if (!patches.some((p) => p.id === row.id)) skipped++;
         continue;
       }
       takenKeys.add(key);
-      rows.push({ ...row, [column]: key, deleted_at: null, updated_at: now });
+      patches.push({ id: row.id, patch: { [column]: key, deleted_at: null, updated_at: now } });
     }
 
-    const upsertError = await upsertInChunks(table, rows);
-    if (upsertError) return { restored, skipped, error: upsertError };
-    rows.forEach((row) => restoredIds.add(row.id));
-    restored += rows.length;
+    const updateError = await updateRowsIndividually(table, patches);
+    if (updateError) return { restored, skipped, error: updateError };
+    patches.forEach(({ id }) => restoredIds.add(id));
+    restored += patches.length;
   }
 
   const deadIds = new Set(
     allTombstones.filter((t) => (t.table === "videos" || t.table === "tags") && !restoredIds.has(t.row.id)).map((t) => t.row.id)
   );
-  const links: SyncRow[] = [];
+  const linkIds = new Set<string>();
   for (const { row } of group.tombstones.filter((t) => t.table === "video_tags")) {
+    if (linkIds.has(row.id)) continue;
     if (deadIds.has(row.video_id as string) || deadIds.has(row.tag_id as string)) {
       skipped++;
       continue;
     }
-    links.push({ ...row, deleted_at: null, updated_at: now });
+    linkIds.add(row.id);
   }
 
-  const linksError = await upsertInChunks("video_tags", links);
+  const linksError = await updateIdsInChunks("video_tags", [...linkIds], { deleted_at: null, updated_at: now });
   if (linksError) return { restored, skipped, error: linksError };
-  restored += links.length;
+  restored += linkIds.size;
 
   return { restored, skipped };
 };
