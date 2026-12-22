@@ -26,6 +26,7 @@ import { ChevronDownIcon, CheckCircleIcon, EmailIcon, LockIcon, RepeatClockIcon,
 import { MdCloudDownload, MdCloudUpload } from "react-icons/md";
 import { useSyncContext } from "@/context/syncContext";
 import SummaryItem from "@/components/summaryItem";
+import RecentlyDeleted from "./components/recentlyDeleted";
 import { SYNC_INTERVAL_MINUTES_OPTIONS, SyncIntervalMinutes } from "@/api/settings/definitions";
 
 const formatBytes = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
@@ -232,6 +233,8 @@ const SyncTab: React.FC = () => {
               <Progress value={(quota.currentBytes / quota.maxBytes) * 100} colorScheme={quotaScheme} bg="bg.tertiary" rounded="full" />
             </Box>
           )}
+
+          <RecentlyDeleted />
         </VStack>
       </Box>
     );

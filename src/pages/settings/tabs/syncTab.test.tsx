@@ -5,6 +5,10 @@ import SyncTab from "./syncTab";
 import { useSyncContext } from "@/context/syncContext";
 
 jest.mock("@/context/syncContext");
+jest.mock("./components/recentlyDeleted", () => ({
+  __esModule: true,
+  default: () => <div data-testid="recently-deleted-section" />,
+}));
 
 describe("SyncTab", () => {
   test("shows sign up/sign in forms when signed out", () => {
@@ -93,6 +97,7 @@ describe("SyncTab", () => {
     expect(screen.getByTestId("sync-signed-in")).toHaveTextContent("a@b.com");
     expect(screen.getByTestId("sync-sign-out-button")).toBeInTheDocument();
     expect(screen.queryByTestId("sync-email-input")).not.toBeInTheDocument();
+    expect(screen.getByTestId("recently-deleted-section")).toBeInTheDocument();
   });
 
   test("shows the next scheduled sync time when signed in", () => {
