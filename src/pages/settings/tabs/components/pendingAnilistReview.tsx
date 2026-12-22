@@ -56,8 +56,8 @@ const PendingAnilistReview = () => {
         // episodes of the same series that were skipped while this sat pending -
         // otherwise every one of them would need to be resolved by hand too. Sorted into watch
         // order so, if AniList had no progress yet, the first push seeds it sensibly; each push
-        // after that reads back its own just-updated cache, so the backlog naturally advances in
-        // sequence without this loop needing to thread anything through itself.
+        // after that fetches AniList's just-updated progress fresh, so the backlog naturally
+        // advances in sequence without this loop needing to thread anything through itself.
         const allVideos = await IndexedDB.getAllVideos();
         const matchingVideos = allVideos
           .filter(
