@@ -16,7 +16,7 @@ import {
   parseAnilistAuthFromRedirectUrl,
   pickAutoMatch,
   randomOffset,
-  resolveAnilistProgress,
+  decideAnilistProgress,
   secondsToHms,
 } from ".";
 
@@ -277,38 +277,69 @@ describe("pickAutoMatch function", () => {
   });
 });
 
-describe("resolveAnilistProgress function", () => {
-  test("advances one past AniList's known progress when the local count is behind it", () => {
-    expect(resolveAnilistProgress(1, 170)).toBe(171);
+describe("decideAnilistProgress function", () => {
+  test("jumps to the Crunchyroll episode when it is ahead of AniList (watched elsewhere)", () => {
+    expect(decideAnilistProgress({ localEpisode: 11, localSeasonNumber: 1, anilistProgress: 5, totalEpisodes: 24 })).toEqual({
+      action: "write",
+      progress: 11,
+    });
   });
 
-  test("still advances from AniList's known progress even when the local count is larger", () => {
-    // AniList is the source of truth once it has a value - the local count never overrides it,
-    // since it's a per-page number (e.g. Crunchyroll's season-relative numbering) that just happens
-    // to be bigger, not a more trustworthy absolute count.
-    expect(resolveAnilistProgress(12, 3)).toBe(4);
+  test("skips when AniList is already ahead of a trusted Crunchyroll episode", () => {
+    expect(decideAnilistProgress({ localEpisode: 10, localSeasonNumber: 1, anilistProgress: 12, totalEpisodes: 24 })).toEqual({
+      action: "skip",
+      reason: "already tracked on AniList",
+    });
   });
 
-  test("falls back to the local count when AniList has no known progress yet", () => {
-    expect(resolveAnilistProgress(5, null)).toBe(5);
+  test("skips when a trusted Crunchyroll episode equals AniList progress", () => {
+    expect(decideAnilistProgress({ localEpisode: 12, localSeasonNumber: 1, anilistProgress: 12 })).toEqual({
+      action: "skip",
+      reason: "already tracked on AniList",
+    });
   });
 
-  test("does not advance when the local count already matches AniList's known progress", () => {
-    // e.g. AniList is at episode 170 and this capture is also 170 - the same episode being logged
-    // again (a rewatch), not a new one, so it shouldn't be pushed to 171.
-    expect(resolveAnilistProgress(170, 170)).toBe(170);
+  test("trusts the Crunchyroll episode when no season number was captured", () => {
+    expect(decideAnilistProgress({ localEpisode: 11, anilistProgress: 5 })).toEqual({ action: "write", progress: 11 });
   });
 
-  test("falls back to 1 when neither a local count nor AniList progress is known", () => {
-    expect(resolveAnilistProgress(undefined, null)).toBe(1);
+  test("trusts the Crunchyroll episode when the total episode count is unknown", () => {
+    expect(decideAnilistProgress({ localEpisode: 30, localSeasonNumber: 1, anilistProgress: 5, totalEpisodes: null })).toEqual({
+      action: "write",
+      progress: 30,
+    });
   });
 
-  test("clamps the result to the media's total episode count when known", () => {
-    expect(resolveAnilistProgress(1, 291, 291)).toBe(291);
+  test("writes the Crunchyroll episode when AniList has no list entry", () => {
+    expect(decideAnilistProgress({ localEpisode: 5, anilistProgress: null })).toEqual({ action: "write", progress: 5 });
   });
 
-  test("does not clamp when total episode count is unknown", () => {
-    expect(resolveAnilistProgress(1, 500, null)).toBe(501);
+  test("advances one past AniList for a later Crunchyroll season (season-relative numbering)", () => {
+    expect(decideAnilistProgress({ localEpisode: 1, localSeasonNumber: 3, anilistProgress: 170, totalEpisodes: 291 })).toEqual({
+      action: "write",
+      progress: 171,
+    });
+  });
+
+  test("skips a later-season episode matching AniList progress (rewatch)", () => {
+    expect(decideAnilistProgress({ localEpisode: 170, localSeasonNumber: 2, anilistProgress: 170, totalEpisodes: 291 })).toEqual({
+      action: "skip",
+      reason: "already tracked on AniList",
+    });
+  });
+
+  test("does not trust an episode number above the total episode count", () => {
+    expect(decideAnilistProgress({ localEpisode: 25, localSeasonNumber: 1, anilistProgress: 3, totalEpisodes: 12 })).toEqual({
+      action: "write",
+      progress: 4,
+    });
+  });
+
+  test("clamps the untrusted advance to the total episode count", () => {
+    expect(decideAnilistProgress({ localEpisode: 1, localSeasonNumber: 2, anilistProgress: 291, totalEpisodes: 291 })).toEqual({
+      action: "write",
+      progress: 291,
+    });
   });
 });
 

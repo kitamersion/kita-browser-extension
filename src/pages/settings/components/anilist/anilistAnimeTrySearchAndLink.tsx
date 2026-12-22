@@ -124,7 +124,7 @@ const AnilistAnimeTrySearchAndLink = (video: IVideo) => {
           throw new Error(result.message);
         }
 
-        if (result.status === "synced") {
+        if (result.status === "synced" || result.status === "alreadyTracked") {
           eventbus.publish(VIDEO_UPDATED_BY_ID, { message: "updating video with anilist search", value: result.video });
           if (result.videoTag) {
             eventbus.publish(VIDEO_TAG_ADD_RELATIONSHIP, {
@@ -132,7 +132,10 @@ const AnilistAnimeTrySearchAndLink = (video: IVideo) => {
               value: [result.videoTag],
             });
           }
-          showToast({ title: "AniList media synced!", status: "success" });
+          showToast({
+            title: result.status === "synced" ? "AniList media synced!" : "Already tracked on AniList",
+            status: "success",
+          });
           setIsSynced(true);
         }
 

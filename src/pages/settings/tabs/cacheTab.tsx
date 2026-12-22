@@ -32,13 +32,12 @@ import {
   AniListCacheCategorySummary,
   clearAllCache,
   clearCacheCategory,
-  clearExpiredCache,
   deleteCacheEntry,
   getCategorizedCacheEntries,
 } from "@/api/anilistCache";
 import CacheCategorySection from "./components/cache/cacheCategorySection";
 import SeriesMappingSummaryCard from "./components/cache/seriesMappingSummaryCard";
-import { formatBytes, getExpiryStatus } from "./components/cache/cacheFormatting";
+import { formatBytes } from "./components/cache/cacheFormatting";
 
 const CLEAR_ALL_CONFIRM_TEXT = "CLEAR";
 // Matches COLLECTION_CACHE_TTL_MS in anilistSearch.tsx, which writes these same
@@ -57,7 +56,6 @@ const CacheTab: React.FC = () => {
   const { isOpen: isClearAllOpen, onOpen: openClearAll, onClose: closeClearAllBase } = useDisclosure();
   const [clearAllConfirmText, setClearAllConfirmText] = useState("");
   const [isClearingAll, setIsClearingAll] = useState(false);
-  const [isClearingExpired, setIsClearingExpired] = useState(false);
 
   const { refetch: refetchProfile } = useGetMeQuery({ skip: true });
 
@@ -120,19 +118,6 @@ const CacheTab: React.FC = () => {
       setIsClearingAll(false);
     }
   }, [loadCategories, toast, closeClearAll]);
-
-  const handleClearExpired = useCallback(async () => {
-    setIsClearingExpired(true);
-    try {
-      const removedCount = await clearExpiredCache();
-      await loadCategories();
-      toast({ title: `Removed ${removedCount} expired ${removedCount === 1 ? "entry" : "entries"}`, status: "success", duration: 2000 });
-    } catch (error) {
-      toast({ title: "Failed to clear expired cache", status: "error", duration: 5000 });
-    } finally {
-      setIsClearingExpired(false);
-    }
-  }, [loadCategories, toast]);
 
   const handleRefreshProfile = useCallback(async () => {
     try {
@@ -201,10 +186,6 @@ const CacheTab: React.FC = () => {
 
   const totalSizeBytes = useMemo(() => categories.reduce((sum, category) => sum + category.totalSizeBytes, 0), [categories]);
   const totalEntries = useMemo(() => categories.reduce((sum, category) => sum + category.entries.length, 0), [categories]);
-  const expiredCount = useMemo(
-    () => categories.reduce((sum, category) => sum + category.entries.filter((entry) => getExpiryStatus(entry) === "expired").length, 0),
-    [categories]
-  );
 
   return (
     <>
@@ -248,8 +229,8 @@ const CacheTab: React.FC = () => {
           Cache
         </Heading>
         <Text color="text.secondary" fontSize="sm">
-          Everything Kita has cached from AniList: what&apos;s stored, how old it is, and when it expires. View, refresh, or delete any of
-          it.
+          Everything Kita has cached from AniList: what&apos;s stored, how old it is, and when it expires. Expired entries are deleted
+          automatically. View, refresh, or delete any of it.
         </Text>
         <Box bg="bg.secondary" border="1px solid" borderColor="border.primary" borderRadius="xl" p={4}>
           <HStack justify="space-between" align="center" flexWrap="wrap" gap={4}>
@@ -268,16 +249,6 @@ const CacheTab: React.FC = () => {
               </Stat>
             </HStack>
             <HStack flexShrink={0}>
-              <Button
-                colorScheme="orange"
-                variant="outline"
-                onClick={handleClearExpired}
-                isLoading={isClearingExpired}
-                isDisabled={expiredCount === 0}
-                data-testid="clear-expired-cache-button"
-              >
-                Clear all expired cache
-              </Button>
               <Button
                 colorScheme="red"
                 variant="outline"

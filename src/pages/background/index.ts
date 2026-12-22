@@ -9,6 +9,7 @@ import { IVideo } from "@/types/video";
 import { generateUniqueCode, parseAnilistAuthFromRedirectUrl } from "@/utils";
 import { attemptAnilistAutoSync } from "./anilistAutoSync";
 import { initSyncAlarm } from "./syncAlarm";
+import { initCacheCleanupAlarm } from "./cacheCleanupAlarm";
 import { handleSyncEmailConfirmed } from "./syncConfirmation";
 
 export type RuntimeResponse = {
@@ -178,6 +179,12 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 initSyncAlarm();
+
+// @/db opens its connection asynchronously at import, so wait for one here - otherwise the startup
+// purge can run before the store is reachable and silently find nothing.
+IndexedDB.openDatabase()
+  .catch((error) => logger.error(`[cache-cleanup] failed to open database: ${error}`))
+  .finally(() => initCacheCleanupAlarm());
 
 // content scripts can't call chrome.tabs themselves, so they message the
 // background to open settings on the Auto Track tab's pending review list.

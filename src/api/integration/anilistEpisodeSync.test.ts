@@ -67,63 +67,102 @@ describe("syncEpisodeToAnilist", () => {
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
-  test("advances one past AniList's known progress, caches it, and writes the video back", async () => {
-    mockGetAniListCache.mockResolvedValue(undefined);
-    (global.fetch as jest.Mock)
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: { Media: { mediaListEntry: { progress: 10 } } } }) })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: { SaveMediaListEntry: { id: 1 } } }) });
+  const queueAnilistProgress = (progress: number | null) =>
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ data: { Media: { mediaListEntry: progress === null ? null : { progress } } } }),
+    });
+  const queueSaveOk = () =>
+    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: true, json: async () => ({ data: { SaveMediaListEntry: { id: 1 } } }) });
+  const saveCallVariables = () => JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body).variables;
 
-    const result = await syncEpisodeToAnilist(buildVideo({ watching_episode_number: 1 }), buildMapping(), "token-123");
+  test("jumps to the Crunchyroll episode when it is ahead of AniList, and writes the video back", async () => {
+    queueAnilistProgress(5);
+    queueSaveOk();
+
+    const result = await syncEpisodeToAnilist(
+      buildVideo({ watching_episode_number: 11, watching_season_number: 1 }),
+      buildMapping({ total_episodes: 24 }),
+      "token-123"
+    );
 
     expect(result).toMatchObject({ status: "synced", progress: 11 });
-    const syncCallBody = JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body);
-    expect(syncCallBody.variables).toMatchObject({ mediaId: 813, progress: 11, status: "CURRENT" });
-    expect(mockSetAniListCache).toHaveBeenCalledWith("mediaListEntryProgress:813", 11, 6 * 60 * 60 * 1000);
+    expect(saveCallVariables()).toMatchObject({ mediaId: 813, progress: 11, status: "CURRENT" });
     expect(mockUpdateVideoById).toHaveBeenCalledWith(expect.objectContaining({ watching_episode_number: 11, anilist_series_id: 813 }));
   });
 
-  test("does not advance when the local count already matches AniList's known progress", async () => {
-    mockGetAniListCache.mockResolvedValue(170);
-    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: true, json: async () => ({ data: { SaveMediaListEntry: { id: 1 } } }) });
+  test("always fetches fresh AniList progress and never uses the cache", async () => {
+    queueAnilistProgress(5);
+    queueSaveOk();
+    queueAnilistProgress(11);
+    queueSaveOk();
 
-    const result = await syncEpisodeToAnilist(buildVideo({ watching_episode_number: 170 }), buildMapping(), "token-123");
+    await syncEpisodeToAnilist(buildVideo({ id: "video-1", watching_episode_number: 11 }), buildMapping(), "token-123");
+    await syncEpisodeToAnilist(buildVideo({ id: "video-2", watching_episode_number: 12 }), buildMapping(), "token-123");
 
-    expect(result).toMatchObject({ status: "synced", progress: 170 });
+    expect(global.fetch).toHaveBeenCalledTimes(4);
+    expect(mockGetAniListCache).not.toHaveBeenCalled();
+    expect(mockSetAniListCache).not.toHaveBeenCalled();
   });
 
-  test("uses the cached progress on a second call instead of refetching", async () => {
-    mockGetAniListCache.mockResolvedValue(50);
-    (global.fetch as jest.Mock)
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: { SaveMediaListEntry: { id: 1 } } }) })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: { SaveMediaListEntry: { id: 1 } } }) });
+  test("skips the AniList write but links the video when AniList is already ahead", async () => {
+    queueAnilistProgress(12);
 
-    await syncEpisodeToAnilist(buildVideo({ id: "video-1", watching_episode_number: 1 }), buildMapping(), "token-123");
+    const result = await syncEpisodeToAnilist(
+      buildVideo({ watching_episode_number: 10, watching_season_number: 1 }),
+      buildMapping({ total_episodes: 24 }),
+      "token-123"
+    );
+
     expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ status: "alreadyTracked", anilistProgress: 12 });
+    expect(mockUpdateVideoById).toHaveBeenCalledWith(
+      expect.objectContaining({ watching_episode_number: 10, anilist_series_id: 813, tags: ["tag-anilist"] })
+    );
+  });
 
-    mockGetAniListCache.mockResolvedValue(51);
-    await syncEpisodeToAnilist(buildVideo({ id: "video-2", watching_episode_number: 2 }), buildMapping(), "token-123");
-    expect(global.fetch).toHaveBeenCalledTimes(2);
+  test("advances one past AniList for a later Crunchyroll season", async () => {
+    queueAnilistProgress(10);
+    queueSaveOk();
+
+    const result = await syncEpisodeToAnilist(
+      buildVideo({ watching_episode_number: 1, watching_season_number: 3 }),
+      buildMapping(),
+      "token-123"
+    );
+
+    expect(result).toMatchObject({ status: "synced", progress: 11 });
+    expect(saveCallVariables()).toMatchObject({ progress: 11 });
+  });
+
+  test("writes the local episode when AniList has no list entry", async () => {
+    queueAnilistProgress(null);
+    queueSaveOk();
+
+    const result = await syncEpisodeToAnilist(buildVideo({ watching_episode_number: 5 }), buildMapping(), "token-123");
+
+    expect(result).toMatchObject({ status: "synced", progress: 5 });
+    expect(saveCallVariables()).toMatchObject({ progress: 5 });
   });
 
   test("sets status COMPLETED and clamps progress when it reaches the total episode count", async () => {
-    mockGetAniListCache.mockResolvedValue(290);
-    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: true, json: async () => ({ data: { SaveMediaListEntry: { id: 1 } } }) });
+    queueAnilistProgress(290);
+    queueSaveOk();
 
     const result = await syncEpisodeToAnilist(
-      buildVideo({ watching_episode_number: 1 }),
+      buildVideo({ watching_episode_number: 1, watching_season_number: 5 }),
       buildMapping({ total_episodes: 291 }),
       "token-123"
     );
 
     expect(result).toMatchObject({ status: "synced", progress: 291 });
-    const syncCallBody = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
-    expect(syncCallBody.variables).toMatchObject({ progress: 291, status: "COMPLETED" });
+    expect(saveCallVariables()).toMatchObject({ progress: 291, status: "COMPLETED" });
   });
 
   test("links the ANILIST tag when it exists locally", async () => {
-    mockGetAniListCache.mockResolvedValue(0);
     mockGetTagByCode.mockResolvedValue({ id: "tag-anilist" });
-    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: true, json: async () => ({ data: { SaveMediaListEntry: { id: 1 } } }) });
+    queueAnilistProgress(0);
+    queueSaveOk();
 
     const result = await syncEpisodeToAnilist(buildVideo(), buildMapping(), "token-123");
 
@@ -136,9 +175,9 @@ describe("syncEpisodeToAnilist", () => {
   });
 
   test("does not link a tag or touch the video's tags when the ANILIST tag does not exist locally", async () => {
-    mockGetAniListCache.mockResolvedValue(0);
     mockGetTagByCode.mockResolvedValue(undefined);
-    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: true, json: async () => ({ data: { SaveMediaListEntry: { id: 1 } } }) });
+    queueAnilistProgress(0);
+    queueSaveOk();
 
     await syncEpisodeToAnilist(buildVideo({ tags: ["existing-tag"] }), buildMapping(), "token-123");
 
@@ -146,20 +185,18 @@ describe("syncEpisodeToAnilist", () => {
     expect(mockUpdateVideoById).toHaveBeenCalledWith(expect.objectContaining({ tags: ["existing-tag"] }));
   });
 
-  test("falls back to the local count when the AniList progress lookup fails", async () => {
-    mockGetAniListCache.mockResolvedValue(undefined);
-    (global.fetch as jest.Mock)
-      .mockResolvedValueOnce({ ok: false, statusText: "rate limited", json: async () => ({}) })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: { SaveMediaListEntry: { id: 1 } } }) });
+  test("skips without writing when the AniList progress lookup fails", async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: false, statusText: "rate limited", json: async () => ({}) });
 
     const result = await syncEpisodeToAnilist(buildVideo({ watching_episode_number: 5 }), buildMapping(), "token-123");
 
-    expect(result).toMatchObject({ status: "synced", progress: 5 });
-    expect(mockSetAniListCache).toHaveBeenCalledWith("mediaListEntryProgress:813", 5, 6 * 60 * 60 * 1000);
+    expect(result).toEqual({ status: "skipped", reason: expect.stringContaining("AniList progress") });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(mockUpdateVideoById).not.toHaveBeenCalled();
   });
 
   test("returns an error result instead of throwing when the push to AniList fails", async () => {
-    mockGetAniListCache.mockResolvedValue(0);
+    queueAnilistProgress(0);
     (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: false, statusText: "server error", json: async () => ({}) });
 
     const result = await syncEpisodeToAnilist(buildVideo({ watching_episode_number: 1 }), buildMapping(), "token-123");

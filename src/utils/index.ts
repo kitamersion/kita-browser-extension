@@ -181,27 +181,38 @@ export const pickAutoMatch = (results: ISeriesSearchResult[], seasonYear?: numbe
   return results.find((result) => result.seasonYear === seasonYear);
 };
 
-// AniList is the source of truth for "what episode am I on" - the number kita captures per episode
-// is whatever the source site displays on that page, which for multi-season/multi-arc sites (e.g.
-// Crunchyroll's "Season 4 Episode 16" resetting per season) is not the cumulative count AniList
-// expects for a single combined media entry, so it's not trustworthy as anything more than "a new
-// episode happened". Once AniList has a known progress, the answer is "one more than that" - the
-// local number is never allowed to override it upward, even if it happens to be larger - UNLESS it
-// exactly matches AniList's current progress, which means this capture is that same already-logged
-// episode (e.g. a rewatch) rather than a new one, and should be left alone rather than advanced past.
-// Local is only used to seed a series AniList has no progress for yet (first-ever sync). The result
-// is clamped to the media's total episode count (when known) so a deliberate rewatch from an early
-// episode on an already-completed series can't push progress past the end.
-export const resolveAnilistProgress = (
-  localEpisodeNumber: number | undefined,
-  knownAnilistProgress: number | null,
-  totalEpisodes?: number | null
-): number => {
-  const advanced =
-    knownAnilistProgress === null || localEpisodeNumber === knownAnilistProgress
-      ? (localEpisodeNumber ?? knownAnilistProgress ?? 1)
-      : knownAnilistProgress + 1;
-  return typeof totalEpisodes === "number" ? Math.min(advanced, totalEpisodes) : advanced;
+export type AnilistProgressDecision = { action: "write"; progress: number } | { action: "skip"; reason: string };
+
+// Decides what (if anything) to write to AniList for a newly-watched episode. The episode number
+// Crunchyroll shows is trusted when it is Season 1 (or no season was captured) and within the
+// media's total - then it wins, so episodes watched off-extension (e.g. the mobile app) are caught
+// up to, and an AniList entry already ahead of it (e.g. bumped manually) is left alone. Later
+// seasons/parts restart Crunchyroll's numbering (Dragon Ball Z "Part 2, E1") while AniList keeps one
+// linear count, so for those the local number only means "a new episode happened" and AniList is
+// advanced by one - unless it exactly matches AniList (a rewatch). AniList is never moved backwards,
+// and every write is clamped to the total episode count when known.
+export const decideAnilistProgress = ({
+  localEpisode,
+  localSeasonNumber,
+  anilistProgress,
+  totalEpisodes,
+}: {
+  localEpisode: number;
+  localSeasonNumber?: number;
+  anilistProgress: number | null;
+  totalEpisodes?: number | null;
+}): AnilistProgressDecision => {
+  const clamp = (progress: number) => (typeof totalEpisodes === "number" ? Math.min(progress, totalEpisodes) : progress);
+  const write = (progress: number): AnilistProgressDecision => ({ action: "write", progress: clamp(progress) });
+  const alreadyTracked: AnilistProgressDecision = { action: "skip", reason: "already tracked on AniList" };
+
+  if (anilistProgress === null) return write(localEpisode);
+
+  const trusted =
+    (localSeasonNumber === undefined || localSeasonNumber === 1) && (typeof totalEpisodes !== "number" || localEpisode <= totalEpisodes);
+  if (trusted) return localEpisode > anilistProgress ? write(localEpisode) : alreadyTracked;
+
+  return localEpisode === anilistProgress ? alreadyTracked : write(anilistProgress + 1);
 };
 
 const SETTINGS_SECTION_IDS = new Set([
