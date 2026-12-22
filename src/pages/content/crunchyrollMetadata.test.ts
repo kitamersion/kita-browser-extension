@@ -26,7 +26,7 @@ describe("parseCrunchyrollEpisodeMetadata", () => {
   });
 
   test("leaves seasonNumber undefined when partOfSeason is missing", () => {
-    const { partOfSeason, ...withoutSeason } = dbzEpisode;
+    const withoutSeason = { ...dbzEpisode, partOfSeason: undefined };
     const result = parseCrunchyrollEpisodeMetadata([JSON.stringify(withoutSeason)]);
     expect(result.seasonNumber).toBeUndefined();
     expect(result.episodeNumber).toBe(2);
