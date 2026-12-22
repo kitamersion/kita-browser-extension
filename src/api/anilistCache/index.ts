@@ -39,7 +39,10 @@ function sizeOf(value: unknown): number {
   }
 }
 
+// Expired rows are deleted rather than listed - they're never served again, so showing them only
+// advertises wasted storage.
 export async function getCategorizedCacheEntries(): Promise<AniListCacheCategorySummary[]> {
+  await clearExpiredCache();
   const rows = await db.getAllAniListCacheEntries();
 
   const byCategory = new Map<AniListCacheCategory, AniListCacheEntry[]>();

@@ -1011,6 +1011,8 @@ class IndexedDB {
         const result = request.result;
         if (result && result.expires_at > Date.now()) {
           resolve(result.value);
+        } else if (result) {
+          this.evictExpiredAniListCache(key).then(() => resolve(undefined));
         } else {
           resolve(undefined);
         }
@@ -1033,6 +1035,8 @@ class IndexedDB {
         const result = request.result;
         if (result && result.expires_at > Date.now()) {
           resolve({ value: result.value, expires_at: result.expires_at });
+        } else if (result) {
+          this.evictExpiredAniListCache(key).then(() => resolve(null));
         } else {
           resolve(null);
         }
@@ -1044,8 +1048,14 @@ class IndexedDB {
     });
   }
 
-  // Returns every row in the store, expired or not — used by the Cache
-  // management page, which needs to show stale rows nothing has evicted yet.
+  // An expired row is never served again, so drop it on read instead of leaving it to take up
+  // storage. A failed delete is only logged - the caller still gets a cache miss either way.
+  private evictExpiredAniListCache(key: string): Promise<void> {
+    return this.deleteAniListCache(key).catch(() => undefined);
+  }
+
+  // Returns every row in the store, expired or not - callers that list rows (the Cache management
+  // page) purge expired ones first via clearExpiredCache.
   public getAllAniListCacheEntries(): Promise<AniListCacheRow[]> {
     return new Promise((resolve, reject) => {
       if (!this.db) return resolve([]);

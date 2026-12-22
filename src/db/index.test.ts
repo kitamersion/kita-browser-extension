@@ -438,13 +438,29 @@ describe("AniList cache", () => {
     expect(entry?.created_at).toBeLessThanOrEqual(after);
   });
 
-  test("getAllAniListCacheEntries includes expired rows that getAniListCache treats as a miss", async () => {
+  test("getAniListCache treats an expired row as a miss and deletes it", async () => {
     await IndexedDB.setAniListCache("expired-key", { stale: true }, -1000);
 
     expect(await IndexedDB.getAniListCache("expired-key")).toBeUndefined();
 
     const entries = await IndexedDB.getAllAniListCacheEntries();
-    expect(entries.find((row) => row.key === "expired-key")?.value).toEqual({ stale: true });
+    expect(entries.find((row) => row.key === "expired-key")).toBeUndefined();
+  });
+
+  test("getAniListCacheRaw treats an expired row as a miss and deletes it", async () => {
+    await IndexedDB.setAniListCache("expired-raw", { stale: true }, -1000);
+
+    expect(await IndexedDB.getAniListCacheRaw("expired-raw")).toBeNull();
+
+    const entries = await IndexedDB.getAllAniListCacheEntries();
+    expect(entries.find((row) => row.key === "expired-raw")).toBeUndefined();
+  });
+
+  test("getAniListCache keeps fresh rows", async () => {
+    await IndexedDB.setAniListCache("fresh-key", { fresh: true }, 60_000);
+
+    expect(await IndexedDB.getAniListCache("fresh-key")).toEqual({ fresh: true });
+    expect((await IndexedDB.getAllAniListCacheEntries()).map((row) => row.key)).toContain("fresh-key");
   });
 
   test("deleteAniListCache removes a single entry", async () => {

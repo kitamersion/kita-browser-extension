@@ -74,6 +74,16 @@ describe("getCategorizedCacheEntries / clearCacheCategory / deleteCacheEntry / c
     expect(await db.getAllAniListCacheEntries()).toEqual([]);
   });
 
+  test("getCategorizedCacheEntries deletes expired rows and never lists them", async () => {
+    await db.setAniListCache("profile", {}, 60_000); // fresh
+    await db.setAniListCache("search:old", { media: [] }, -1000); // expired
+
+    const summaries = await getCategorizedCacheEntries();
+
+    expect(summaries.flatMap((s) => s.entries.map((e) => e.key))).toEqual(["profile"]);
+    expect((await db.getAllAniListCacheEntries()).map((row) => row.key)).toEqual(["profile"]);
+  });
+
   test("clearExpiredCache deletes only entries whose TTL has already passed, and returns how many it removed", async () => {
     await db.setAniListCache("profile", {}, 60_000); // fresh
     await db.setAniListCache("search:abc", {}, -1000); // expired
