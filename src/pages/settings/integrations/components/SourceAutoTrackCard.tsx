@@ -11,9 +11,10 @@ interface SourceAutoTrackCardProps {
   title: string;
   icon: React.ReactNode;
   supportsAutoSync?: boolean;
+  children?: React.ReactNode;
 }
 
-const SourceAutoTrackCard = ({ platform, title, icon, supportsAutoSync = true }: SourceAutoTrackCardProps) => {
+const SourceAutoTrackCard = ({ platform, title, icon, supportsAutoSync = true, children }: SourceAutoTrackCardProps) => {
   const { anilistIsAuthorized } = useAnilistContext();
   const [trackConfig, setTrackConfig] = useState<SourceAutoTrackConfig>({ enabled: false, watchPercentage: 80 });
   const [syncConfig, setSyncConfig] = useState<SourceAutoSyncConfig>({ enabled: false });
@@ -116,6 +117,13 @@ const SourceAutoTrackCard = ({ platform, title, icon, supportsAutoSync = true }:
                 Connect AniList to enable auto-sync for {title}.
               </Text>
             )}
+          </>
+        )}
+
+        {children && (
+          <>
+            <Divider borderColor="border.primary" />
+            {children}
           </>
         )}
       </Flex>

@@ -91,6 +91,11 @@ export const SETTINGS = {
         defaultValue: { enabled: false },
         validator: isSourceAutoSyncConfigValidator,
       } as SettingDefinition<SourceAutoSyncConfig>,
+      hideNextEpisodeSpoilers: {
+        key: "kitamersion_source_crunchyroll_hide_next_episode_spoilers",
+        defaultValue: false,
+        validator: isBooleanValidator,
+      } as SettingDefinition<boolean>,
     },
     youtube: {
       autoTrack: {

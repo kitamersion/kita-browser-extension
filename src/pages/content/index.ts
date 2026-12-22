@@ -11,6 +11,8 @@ import { createWatchProgressWatcher, WatchProgressWatcher } from "./watchProgres
 import { renderPendingReviewBanner } from "./pendingReviewBanner";
 import { getOrCreateDock } from "./dock";
 import { parseCrunchyrollEpisodeMetadata } from "./crunchyrollMetadata";
+import { createNextEpisodeSpoilerGuard, NextEpisodeSpoilerGuard } from "./nextEpisodeSpoilerGuard";
+import { settingsManager } from "@/api/settings/manager";
 import { SETTINGS } from "@/api/settings/definitions";
 
 const BUTTON_RESET_DELAY_MS = 1500;
@@ -29,6 +31,8 @@ class VideoTracker {
   private trackedVideoElement: HTMLVideoElement | undefined;
   private trackedVideoSrc: string | undefined;
   private pendingReviewStorageListener: ((changes: { [key: string]: chrome.storage.StorageChange }) => void) | undefined;
+  private spoilerGuard: NextEpisodeSpoilerGuard | undefined;
+  private spoilerGuardStorageListener: ((changes: { [key: string]: chrome.storage.StorageChange }) => void) | undefined;
 
   constructor() {
     this.keyboardShortcutHandler = undefined;
@@ -268,6 +272,7 @@ class VideoTracker {
     this._kitamersionCaptureButton();
     this._startWatchProgressPolling();
     this._startPendingReviewBanner();
+    this._startSpoilerGuard();
   }
 
   destroy() {
@@ -281,6 +286,32 @@ class VideoTracker {
     }
     this._stopWatchProgressPolling();
     this._stopPendingReviewBanner();
+    this._stopSpoilerGuard();
+  }
+
+  // Crunchyroll's "Next Episode" card shows the upcoming episode's title and thumbnail. When the
+  // user opts in, blur/trim it - and follow the setting live so toggling it needs no page reload.
+  _startSpoilerGuard() {
+    if (this._getOrigin() !== SiteKey.CRUNCHYROLL) return;
+    const setting = SETTINGS.sources.crunchyroll.hideNextEpisodeSpoilers;
+    this.spoilerGuard = createNextEpisodeSpoilerGuard(document);
+
+    const apply = (enabled: boolean) => (enabled ? this.spoilerGuard?.enable() : this.spoilerGuard?.disable());
+    settingsManager.get(setting).then(apply);
+
+    this.spoilerGuardStorageListener = (changes) => {
+      if (setting.key in changes) apply(changes[setting.key].newValue === true);
+    };
+    chrome.storage.onChanged.addListener(this.spoilerGuardStorageListener);
+  }
+
+  _stopSpoilerGuard() {
+    if (this.spoilerGuardStorageListener) {
+      chrome.storage.onChanged.removeListener(this.spoilerGuardStorageListener);
+      this.spoilerGuardStorageListener = undefined;
+    }
+    this.spoilerGuard?.disable();
+    this.spoilerGuard = undefined;
   }
 
   _refreshPendingReviewBanner() {
