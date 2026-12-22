@@ -11,6 +11,7 @@ export type IVideo = {
   tags?: string[];
   watching_episode_number?: number;
   watching_season_year?: number;
+  watching_season_number?: number;
   media_type?: MediaTypes;
   series_title?: string;
   series_episode_number?: number;

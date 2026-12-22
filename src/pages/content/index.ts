@@ -10,6 +10,7 @@ import { mapSiteKeyToSourcePlatform } from "@/utils";
 import { createWatchProgressWatcher, WatchProgressWatcher } from "./watchProgressWatcher";
 import { renderPendingReviewBanner } from "./pendingReviewBanner";
 import { getOrCreateDock } from "./dock";
+import { parseCrunchyrollEpisodeMetadata } from "./crunchyrollMetadata";
 import { SETTINGS } from "@/api/settings/definitions";
 
 const BUTTON_RESET_DELAY_MS = 1500;
@@ -142,9 +143,10 @@ class VideoTracker {
     };
 
     if (origin === SiteKey.CRUNCHYROLL) {
-      const { seriesTitle, episodeNumber, seasonYear } = this._crunchyrollSeriesMetadata();
+      const { seriesTitle, episodeNumber, seasonNumber, seasonYear } = this._crunchyrollSeriesMetadata();
       newRecord.series_title = seriesTitle;
-      newRecord.watching_episode_number = parseInt(episodeNumber) || undefined;
+      newRecord.watching_episode_number = episodeNumber || undefined;
+      newRecord.watching_season_number = seasonNumber;
       newRecord.watching_season_year = seasonYear;
       newRecord.media_type = "ANIME";
     }
@@ -165,29 +167,7 @@ class VideoTracker {
 
   _crunchyrollSeriesMetadata() {
     const scriptElements = document.querySelectorAll("script[type='application/ld+json']");
-
-    for (const scriptElement of scriptElements) {
-      const scriptContent = scriptElement.textContent;
-      if (scriptContent) {
-        const metadata = JSON.parse(scriptContent);
-        if (metadata["@type"] === "TVEpisode") {
-          const seriesTitle = metadata.partOfSeries?.name;
-          const episodeNumber = metadata.episodeNumber;
-          const seasonYear = new Date(metadata.datePublished).getFullYear();
-          return {
-            seriesTitle: seriesTitle ?? undefined,
-            episodeNumber: episodeNumber ?? undefined,
-            seasonYear: seasonYear ?? undefined,
-          };
-        }
-      }
-    }
-
-    return {
-      seriesTitle: undefined,
-      episodeNumber: undefined,
-      seasonYear: undefined,
-    };
+    return parseCrunchyrollEpisodeMetadata(Array.from(scriptElements, (el) => el.textContent ?? ""));
   }
 
   getTotalDuration(duration: string): string {
